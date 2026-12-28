@@ -1,0 +1,56 @@
+[14:41:00] Connection: /dev/cu.usbmodem103 connected · waiting for telemetry
+[14:41:00] Opened /dev/cu.usbmodem103 at 115200 baud
+[14:41:00] No fresh telemetry
+[14:41:01] Control: REMOTE
+[14:41:01] Connection: /dev/cu.usbmodem103   ·   STM32 serial telemetry
+[14:41:01] Telemetry recovered
+[14:41:21] TX LOCK
+[14:41:27] LOCKED not confirmed. Check the bench. No retry.
+[14:42:11] TX LOCK
+[14:42:11] Telemetry recovered
+[14:42:12] Control: LOCKED
+[14:42:48] TX LOCAL
+[14:42:49] Control: LOCAL
+[14:44:41] TX MOVE,500
+[14:44:42] MOVE START | Target:500 Position:0 Error:500 Limit:500ms StopThreshold:40
+[14:44:42] Check diagnostics · TARGET REACHED
+[14:44:42] MOTOR RPM | Avg=+28.06 rpm | Delta=467 | Time=357 ms | EST CPR=2797
+[14:44:43] MOVE COAST | CutPosition:467 SettledPosition:512 Delta:45 Threshold:40
+[14:44:43] MOVE END | TARGET REACHED Target:500 Position:512 Error:-12 Time:357 ms PWM=0
+[14:44:43] Telemetry recovered
+[14:45:26] TX STOP
+[14:45:26] STOP sent · verify PWM and shaft. No idle STOP acknowledgement.
+[14:45:27] TX STOP
+[14:45:28] TX STOP
+[14:45:29] TX STOP
+[14:45:29] TX STOP
+[14:45:29] TX STOP
+[14:45:30] TX STOP
+[14:45:30] TX STOP
+[14:45:32] TX STOP
+[14:45:32] TX STOP
+[14:45:32] TX STOP
+[14:45:32] TX STOP
+[14:45:32] TX STOP
+[14:50:13] TX LOCK
+[14:50:13] Telemetry recovered
+[14:50:15] Control: LOCKED
+[14:50:27] TX REMOTE
+[14:50:27] Control: PENDING
+[14:50:29] Control: REMOTE
+[14:52:02] MOVE START | Target:0 Position:512 Error:-512 Limit:500ms StopThreshold:40
+[14:52:02] Check diagnostics · TARGET REACHED
+[14:52:03] MOTOR RPM | Avg=-28.72 rpm | Delta=-478 | Time=357 ms | EST CPR=2797
+[14:52:03] MOVE COAST | CutPosition:34 SettledPosition:-9 Delta:-43 Threshold:40
+[14:52:03] MOVE END | TARGET REACHED Target:0 Position:-9 Error:9 Time:357 ms PWM=0
+[14:52:03] MODBUS MOVE RESULT | ACK=2 Status=2 Position=-9 PWM=0
+[14:52:03] Telemetry recovered
+[14:53:51] TX LOCK
+[14:53:52] Control: LOCKED
+[14:53:59] Connection: [Errno 6] Device not configured
+[14:53:59] No fresh telemetry
+[14:55:02] Connection: /dev/cu.usbmodem103 connected · waiting for telemetry
+[14:55:02] Opened /dev/cu.usbmodem103 at 115200 baud
+[14:55:02] Control: LOCKED
+[14:55:02] Connection: /dev/cu.usbmodem103   ·   STM32 serial telemetry
+[14:55:02] Telemetry recovered
