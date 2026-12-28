@@ -1,218 +1,314 @@
-# Aircraft Actuator Control and Test Platform
+# Industrial Actuator Control and Test Platform
 
-## Project Overview
+**V1.0 | Closed-loop positioning, PLC integration and condition monitoring**
 
-The Aircraft Actuator Control and Test Platform is an embedded systems project focused on controlling and testing a motor-driven actuator. It brings together motor control, position feedback, sensor measurements, PLC communication, and a desktop interface. The setup is inspired by aerospace actuator testing, using a 12 V DC geared motor as a prototype rather than an aircraft-certified actuator.
+The platform controls a 12 V geared DC motor with quadrature encoder feedback. An STM32 NUCLEO-F446RE executes the position loop and manages command arbitration between a CLICK PLUS PLC and a Python desktop HMI. Both interfaces use the same motion routine. The PLC exchanges commands and feedback over Modbus TCP, while the HMI records motion events and sensor data over USB serial.
 
-An **STM32 NUCLEO-F446RE** handles motor control, encoder feedback, sensor readings, and communication. A **CLICK PLUS PLC** exchanges data with the STM32 over **Modbus TCP**, while a **Python-based HMI** provides live monitoring and command testing.
+## Integrated positioning test
 
-Motor operation, encoder feedback, Ethernet communication, basic PLC logic, and HMI communication have been tested. Short HMI-controlled closed-loop positioning and powered STOP tests have also been completed. Independent physical safety functions and long-duration reliability testing are still under development.
+The test comprised two consecutive moves with a transfer of control between them. The HMI commanded a position of 500 counts in LOCAL mode. After the shaft settled at 512 counts, control transferred through LOCKED to REMOTE. The PLC then commanded a return to the original encoder count. The STM32 reported `TARGET REACHED` and zero PWM output at the end of both moves.
 
-## Hardware and Software
+| Command source | Start | Target | PWM cut at | Settled at | Error | Drive time | Avg. RPM |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| HMI over USB | 0 | 500 | 467 | 512 | −12 | 357 ms | +28.06 |
+| PLC over Ethernet | 512 | 0 | 34 | −9 | +9 | 357 ms | −28.72 |
 
-| Component | Purpose |
+Positions are encoder counts. Error is target minus settled position. Drive time ends when the firmware cuts PWM. RPM is an estimate over that powered interval.
+
+| Local move from the HMI | Return move from the PLC |
 |---|---|
-| STM32 NUCLEO-F446RE | Main controller and embedded firmware |
-| 12 V geared DC motor + driver | PWM motor control |
-| Quadrature encoder | Position feedback |
-| WIZ550IO / W5500 | Ethernet connection over SPI |
-| CLICK PLUS C2-01CPU | PLC communication and Ladder Logic |
-| DS18B20 | Motor temperature readings |
-| ADXL345 | Vibration measurements over I²C |
-| INA219 | Current monitoring through I²C and a 0.1 Ω shunt resistor |
-| Python, PySide6, PySerial | Desktop HMI on macOS |
-| STM32CubeIDE, Embedded C, STM32 HAL | Firmware development |
+| ![Local move ending at 512 counts](images/local.png) | ![Remote move ending at minus 9 counts](images/remote.png) |
 
-## System Architecture
+The **Target Position** field follows the active command source. In the REMOTE capture, the disabled local input retains its previous value of 500 while the active PLC target is 0.
 
-```text
-                  Mac HMI (Python / PySide6)
-                            |
-                       USB / UART
-                            |
-                    STM32 NUCLEO-F446RE
-                     /       |       \
-               TIM3 PWM  TIM4 Encoder  SPI1
-                  |          ^          |
-              Motor Driver   |       W5500 Ethernet
-                  |          |          |
-                12 V Motor --+       Modbus TCP
-                                         |
-                                  CLICK PLUS PLC
+[Event log](docs/bench/events.txt) · [CSV sample](docs/bench/telemetry.csv) · [CLICK ladder diagram](docs/bench/click-13-rungs.pdf)
 
-STM32 sensors:
-  I²C    -> ADXL345 vibration sensor
-  1-Wire -> DS18B20 temperature sensor
-  I²C    -> INA219 current sensor
+## System architecture
+
+[Architecture diagram (PNG)](images/architecture.png)
+
+```mermaid
+flowchart TD
+    H["macOS HMI · Python and PySide6"] <-->|USB serial · 115200 baud| S["STM32 NUCLEO-F446RE"]
+    P["CLICK PLUS C2-01CPU"] <-->|Modbus TCP| W["WIZ550IO · W5500"]
+    W <-->|SPI1| S
+    T["DS18B20 temperature"] -->|1-Wire| S
+    A["ADXL345 vibration"] -->|I2C| S
+    S -->|TIM3 PWM and direction| D["DFR0601 motor driver"]
+    V["12 V supply and cutoff"] --> D
+    D --> M["Geared DC motor"]
+    M --> E["Quadrature encoder"]
+    E -->|TIM4| S
 ```
 
-## 1. STM32 Motor Control
+The PLC connects directly to the WIZ550IO module over Ethernet. The HMI maintains a separate serial session with the STM32, allowing it to display PLC-initiated motion without acting as a Modbus gateway.
 
-Motor output and encoder feedback were first tested directly through the STM32 firmware.
+### Hardware and firmware interfaces
 
-- Set up **TIM3 PWM at 20 kHz** to drive the motor through an external motor driver.
-- Used GPIO pins for motor direction control.
-- Verified physical motor rotation during a short PWM test.
-- Configured **TIM4 in encoder mode** and verified that encoder counts changed during motor rotation.
-- Developed an initial proportional position-control routine with position-error calculation, PWM adjustment, target tolerance, and a **5-second timeout**.
-
-Motor rotation and encoder feedback have been verified. The position-control routine was subsequently connected to the HMI MOVE command and verified during short physical motor-positioning tests (see Section 5).
-
-### Sensors and STM32 Peripherals
-
-The firmware also uses **UART** for HMI messages and debugging, **SPI** for the W5500, **I²C** for the ADXL345, **1-Wire** for the DS18B20, and **I²C** for INA219 current monitoring.
-
-The ADXL345 provides vibration data for RMS calculation. DS18B20 temperature readings have occasionally been unstable, and INA219 current acquisition has been tested through I²C and UART telemetry. Current measurement accuracy has not been independently validated. The HMI also displays NORMAL, WARNING, and ERROR status information.
-
-**INA219 current monitoring:** The STM32 reads the INA219 shunt-voltage register over I²C and calculates current using the module’s 0.1 Ω (R100) shunt resistor. Initial serial tests returned approximately **0.016–0.019 A**, with the system telemetry reporting **0.02 A** after rounding. Successful register reads are marked `[VALID]`; this indicates a successful read, not independently verified measurement accuracy.
-
-## 2. W5500 Ethernet Setup
-
-A **WIZ550IO Ethernet module**, based on the W5500 controller, was connected to the STM32 through SPI1.
-
-Ethernet setup was tested in stages:
-
-1. Read the W5500 `VERSIONR` register and got the expected value, **`0x04`**.
-2. Set a static IP address and read it back from the W5500 registers.
-3. Checked the Ethernet link using the `PHYCFGR` register.
-4. Verified network connectivity from macOS with **4 out of 4 successful ping replies**.
-5. Set up a TCP server on **port 502** for Modbus TCP communication.
-
-| Device | IP address |
-|---|---|
-| STM32 / W5500 | `192.168.1.50` |
-| CLICK PLUS PLC | `192.168.1.60` |
-
-During debugging, SPI register access, Ethernet link status, IP configuration, TCP connection, and Modbus responses were checked separately to identify communication issues.
-
-## 3. Modbus TCP Between the PLC and STM32
-
-The **CLICK PLUS C2-01CPU** communicates with the STM32 through the W5500 Ethernet module. The PLC operates as the **Modbus TCP client**, and the STM32/W5500 operates as the **server**.
-
-The following Modbus function codes were tested:
-
-| Function | Test performed |
-|---|---|
-| **FC06** – Write Single Register | Sent the value `123` from the PLC to the STM32 and checked the PLC success flag |
-| **FC03** – Read Holding Registers | Read values back from the STM32, including temperature and vibration register tests |
-| **FC16** – Write Multiple Registers | Sent a basic STOP command from the PLC and confirmed that the STM32 received function code `0x10` |
-
-### Troubleshooting
-
-**Modbus response timeouts.** The Ethernet link and TCP connection were active, but the PLC reported communication errors. Received Modbus frames, W5500 transmit buffers, socket states, and send flags were checked. Blocking sensor reads and delays in the STM32 main loop were found to interfere with timely responses. Temporarily disabling these reads improved communication; non-blocking sensor scheduling remains to be implemented.
-
-**PLC register conflict.** During FC03 sensor testing, the Modbus exception-code destination overlapped with temperature register `DS4`. Moving the exception-code destination to `DS10` resolved the conflict and restored the expected temperature and vibration readings.
-
-**FC16 trigger timing.** An earlier Ladder Logic version reset the send trigger before the FC16 request could reliably execute. Trigger conditions and a temporary timer were tested during troubleshooting. The final program was simplified to retain the basic communication functions.
-
-## 4. CLICK PLC Ladder Logic
-
-[View Complete PLC Ladder Logic (PDF)](docs/plc-ladder-logic.pdf)
-
-The final CLICK PLUS program contains **18 rungs** and focuses on Modbus communication, heartbeat monitoring, and sending a STOP command. More complex run/fault latches and manual/automatic modes from earlier versions were removed.
-
-### Heartbeat and Communication Status (Rungs 1–7)
-
-- Compares the current heartbeat in `DS6` with the previous value stored in `DS31`.
-- When the value changes, updates `DS31` and sets the `HeartbeatValid` flag (`C68`).
-- Uses a **3-second timer (`T1`)** to detect when heartbeat updates stop.
-- Sets `CommTimeout` (`C59`) on timeout and uses `CommOK` (`C52`) to indicate valid communication without a timeout.
-
-### STOP Command and Modbus Read/Write (Rungs 8–17)
-
-- A `StopPending` request (`C111`) copies **`0` into `DS20`** as the STOP command.
-- When communication is available, `StopReady` (`C112`) generates a one-shot `StopPulse` (`C114`). The pulse increments the sequence value in `DS22` and sets `SendTrigger` (`C81`).
-- A **500 ms timer (`T2`)** resets the send trigger. The **FC16** instruction writes **three registers starting at `DS20`** to the STM32.
-- The **FC03** instruction reads **four holding registers into `DS3–DS6`**, including the heartbeat. Conditions on the send and receive instructions help coordinate the two operations.
-
-### Main PLC Addresses
-
-| Address | Purpose |
-|---|---|
-| `DS3–DS6` | Four registers read from the STM32; `DS6` holds the heartbeat |
-| `DS31` | Previous heartbeat value |
-| `DS20` | STOP command value (`0`) |
-| `DS21` | Included in the three-register FC16 write; its application meaning is not established by the ladder diagram alone |
-| `DS22` | Sequence value incremented for a STOP request |
-| `C52` / `C59` | Communication OK / timeout |
-| `C111` | `StopPending` request |
-| `C112` / `C114` / `C81` | `StopReady` / `StopPulse` / `SendTrigger` |
-
-Basic tests confirmed PLC register reads, heartbeat updates, and receipt of an FC16 STOP request by the STM32. This confirms **communication**, not physical stopping of a powered motor. The final program does not include the separate acknowledgment-read sequence used in earlier experiments.
-
-## 5. Python HMI
-
-### HMI Dashboard
-
-![HMI Dashboard](docs/images/hmi-dashboard.png)
-![HMI Dashboard](docs/images/hmi-dashboard_logging.png)
-
-A desktop HMI was developed using **Python, PySide6, and PySerial**, communicating with the STM32 over USB serial at **115200 baud**.
-
-The interface includes:
-
-- Live commanded position, encoder position, position error, and movement-time fields.
-- Temperature, vibration, and system-status displays.
-- A position-history graph.
-- Target-position input and MOVE/STOP buttons.
-- Serial-port selection, connection status, and timeout detection.
-- A diagnostics panel, event logs, and log export.
-
-### Command and Physical Motor Tests
-
-The HMI MOVE command is connected to the STM32 position-control routine. During short bench tests, MOVE commands physically drove the 12 V motor, with TIM4 encoder feedback used to track position and determine when the target was reached. The controller uses proportional position correction (`Kp = 0.01`), a tolerance of ±20 encoder counts, and a 1-second MOVE timeout. PWM values of 6–10 are timer compare values, not percentages.
-
-The HMI STOP command was also tested **while the motor was powered and moving**. The motor stopped and the TIM3 PWM compare value was confirmed as `0`. An unreachable target was used to test the MOVE timeout, which likewise stopped PWM output and reported a timeout. These are software-level stop tests, **not** validation of an independent hardware emergency stop.
-
-The HMI also supports live position feedback, event logging, and communication-loss indications. Some existing interface messages still use the legacy **TEST MODE** wording even though physical MOVE has now been tested.
-
-### Position Accuracy and Repeatability
-
-| Target (encoder counts) | Final position | Signed error (target − final) |
+| Interface | Configuration | Function |
 |---|---|---|
-| 0 | -2 | +2 |
-| 100 | 108 | -8 |
-| 200 | 210 | -10 |
+| TIM3 CH1 | 20 kHz PWM, prescaler 83, auto-reload 49 | Drive magnitude at the DFR0601 input |
+| GPIO PA8 and PA9 | Complementary direction commands during motion | Motor rotation direction |
+| TIM4 | Quadrature encoder mode, 16-bit counter | Position and signed count displacement |
+| TIM2 | 10 ms update interrupt | Motor runtime supervision |
+| TIM5 | Microsecond time base | DS18B20 1-Wire timing |
+| I²C1 | ADXL345 at 0x53 | Three-axis acceleration |
+| SPI1 | WIZ550IO module | W5500 register access and socket traffic |
+| USART2 | 115200 baud via USB serial | Operator commands, telemetry and event records |
 
-Six alternating target commands between 0 and 200 counts produced final encoder readings of `-14, 213, -14, 213, -14, 213`. The maximum absolute error in that short sequence was **14 counts**. These measurements are encoder counts, not calibrated actuator travel distances; they do not establish long-term repeatability or loaded performance.
+The embedded application uses STM32 HAL and was developed in STM32CubeIDE. The main loop services sensors, network traffic and motion requests. Interrupt handlers receive serial commands and supervise motor runtime. During a move, the position loop continues servicing the Modbus socket.
 
-## 6. Test Results
+## Control authority
 
-| Test | Result |
+[Control diagram (PNG)](images/modes.png)
+
+The STM32 initializes in `LOCKED`. A change between control sources requires a return to this state. The firmware rejects direct transfers between LOCAL and REMOTE and blocks mode selection while a move is active or queued.
+
+```mermaid
+stateDiagram-v2
+    [*] --> LOCKED
+    LOCKED --> LOCAL : LOCAL accepted
+    LOCAL --> LOCKED : LOCK
+    LOCKED --> REMOTE : REMOTE accepted
+    REMOTE --> LOCKED : LOCK
+    LOCKED : MOVE blocked
+    LOCAL : USB MOVE enabled
+    REMOTE : PLC MOVE enabled
+```
+
+### Mode transition checks
+
+On receipt of a LOCAL or REMOTE request, the firmware records the encoder count and the request time. The HMI displays `PENDING` while the STM32 evaluates the following conditions.
+
+- The motor interface, sensors, encoder and serial receiver are ready.
+- No motion request or Modbus transaction associated with a move is pending.
+- The current encoder count matches the value captured at the start of the transition.
+
+The STM32 grants control after a minimum interval of 300 ms. A failed check cancels the request. A LOCK command can also cancel a pending selection.
+
+| Integration test | Observed response |
 |---|---|
-| STM32 PWM motor rotation | Passed |
-| TIM4 encoder feedback | Passed |
-| W5500 SPI communication | Passed |
-| Ethernet link and ping | Passed |
-| Modbus TCP FC03, FC06, FC16 | Passed in basic tests |
-| PLC heartbeat and STOP command communication | Passed |
-| HMI live display and MOVE/STOP message exchange | Passed |
-| HMI-controlled closed-loop motor positioning | Passed in short physical tests |
-| HMI STOP during powered motor motion | Passed; PWM compare returned to 0 |
-| MOVE timeout protection | Passed; PWM compare returned to 0 |
-| Position targets 0, 100, and 200 counts | Final errors within ±20 counts |
-| Six alternating 0 ↔ 200 count moves | Passed; maximum absolute error 14 counts |
-| INA219 current acquisition and UART telemetry | Passed in initial tests (0.016–0.019 A reported); accuracy not independently validated |
-| Independent physical emergency stop | Not yet tested |
-| PLC-commanded physical motor STOP | Not yet tested (Modbus communication only) |
-| Long-duration system reliability | Not yet tested |
+| Serial MOVE in REMOTE | Firmware returned `UART MOVE DENIED` and retained REMOTE mode |
+| PLC MOVE in LOCAL | Modbus exception 6, with the acknowledged sequence unchanged |
+| Direct REMOTE to LOCAL request | Firmware returned `MODE DENIED` |
+| HMI selection of REMOTE through LOCKED | Event log recorded `LOCKED → PENDING → REMOTE` |
 
-## 7. Firmware Architecture and Additional Interfaces
+MOVE authorization depends on the selected source. Both communication interfaces support software STOP requests.
 
-The current firmware uses **STM32 HAL with a main-loop structure**. The project architecture allows for future **FreeRTOS** task scheduling to separate motor control, sensor acquisition, and communication. **CAN**, **RS-485 / Modbus RTU**, and **Wi-Fi** are additional communication interfaces under consideration. Existing position-error and vibration RMS calculations also provide a basis for further **DSP** and fault-detection work.
+## Closed-loop position control
 
-These interfaces and RTOS features have not yet been implemented or verified.
+### Drive command and termination criteria
 
-## 8. Next Steps
+The position error is the signed difference between the requested position and the TIM4 encoder count. Its initial sign determines the direction outputs. The controller updates the PWM compare value as the absolute error decreases.
 
-- Validate INA219 current measurement accuracy against an independent reference under known loads.
-- Improve the DS18B20 wiring and sensor-read timing.
-- Add a physical emergency-stop circuit and suitable electrical protection.
-- Validate the physical emergency-stop circuit independently of software STOP.
-- Test PLC-commanded physical motor stopping, beyond the existing Modbus communication tests.
-- Further test fault handling, communication loss, mechanical travel limits, and stopping behavior during powered motion.
-- Run longer tests with the PLC, STM32, sensors, and HMI working together.
-- If time permits, design a custom PCB to replace the breadboard setup and improve wiring and component integration.
----
+For errors of at least 100 counts, the firmware multiplies the absolute error by 0.01, truncates the result to an integer and clamps it to the range 8–10. Below 100 counts, the compare value drops to 6. With a 50-tick PWM period, compare values of 6, 8 and 10 correspond to duty cycles of 12%, 16% and 20%.
 
-**Project scope:** This is an engineering prototype, not a certified aircraft actuator controller. Software STOP commands do not replace a physical emergency-stop circuit.
+The foreground loop checks elapsed time on each iteration. The TIM2 interrupt also clears motor output when elapsed time reaches 500 ms or the interrupt count advances by 50 ticks.
+
+| Firmware check | Setting |
+|---|---|
+| Maximum requested change | 1,000 counts per move |
+| Maximum powered interval | 500 ms |
+| Progress check | At least 4 additional counts of forward progress within 200 ms |
+| Direction check | Stop if the shaft moves more than 20 counts behind the starting position in the wrong direction |
+| Final position tolerance | ±20 counts after settling |
+
+### Coast compensation
+
+The controller distinguishes the position at PWM cutoff from the final position after mechanical settling. For an initial displacement greater than 80 counts, it removes drive when the remaining distance falls to 40 counts or the shaft crosses the target. Shorter moves use a 20-count threshold. A request already within ±20 counts completes without energizing the motor.
+
+After cutoff, the controller waits 200 ms before reading the final position. This separates the displacement under power from the additional travel due to inertia.
+
+| Segment | Local move | PLC return |
+|---|---:|---:|
+| Displacement under power | +467 | −478 |
+| Remaining error at cutoff | +33 | −34 |
+| Travel after cutoff | +45 | −43 |
+| Final error | −12 | +9 |
+
+The two measured coast distances explain the choice of a 40-count cutoff threshold for longer moves. The threshold applies to the remaining error sampled by the controller. The encoder may advance several counts between successive checks.
+
+### Encoder speed estimation
+
+The firmware calculates signed rotational speed from the change in encoder count and the measured sampling interval. It compensates for 16-bit counter rollover and uses an estimated **2,797 counts per revolution**.
+
+```math
+\mathrm{RPM} = \frac{60{,}000 \, \Delta N}{2797 \, \Delta t_{\mathrm{ms}}}
+```
+
+**Window RPM** represents the latest measurement interval. **Last Move RPM** uses the encoder value latched at PWM cutoff, excluding the subsequent coast interval. For the return move, the powered displacement was −478 counts over 357 ms, giving −28.72 RPM. The final encoder position includes another −43 counts of coast.
+
+## Temperature and vibration monitoring
+
+### DS18B20 temperature acquisition
+
+The STM32 issues a conversion request over 1-Wire and reads the nine-byte scratchpad. It computes the CRC over the first eight bytes and compares the result with the ninth byte before accepting the measurement. The firmware reports a failed conversion or invalid reading as `Temperature:INVALID`. The bench displayed `SENSOR ERROR` during a failed acquisition and returned to `TEST READY` once valid measurements resumed.
+
+### ADXL345 vibration processing
+
+The initialization routine verifies the device ID (`0xE5`) and configures a ±2 g range at 100 Hz. Each measurement uses 50 data-ready samples. The firmware converts the signed axis readings to g using 0.0039 g per count, calculates the acceleration magnitude and subtracts the nominal 1 g gravity component. The reported vibration value is the RMS of this deviation.
+
+```math
+a_{\mathrm{RMS}} = \sqrt{\frac{1}{50}\sum_{i=1}^{50}
+\left(\sqrt{a_{x,i}^2+a_{y,i}^2+a_{z,i}^2}-1\right)^2}
+```
+
+An I²C error or a one-second acquisition timeout invalidates the measurement. The motion readiness check requires finite sensor values, a temperature from −55 °C to below 80 °C and RMS vibration from 0 to below 1 g. These values are firmware configuration thresholds for the bench.
+
+## CLICK PLC and Modbus TCP
+
+The CLICK PLUS is the Modbus TCP client at `192.168.1.60`. The STM32 serves unit `1` at `192.168.1.50:502` through the W5500. Both use a `255.255.255.0` subnet mask.
+
+### Ethernet initialization and diagnostics
+
+Interface checks covered the W5500 version register (`0x04`), static address readback, PHY link status and four successful ICMP echo replies from macOS. Socket 0 provides a diagnostic TCP service on port 5000 for `PING`, `STATUS` and `RPM`. Socket 1 handles Modbus TCP on port 502.
+
+During commissioning, blocking sensor reads delayed Modbus responses despite an active Ethernet link. Separate checks of the PHY, socket state and protocol response isolated the delay to application processing. The firmware services the Modbus connection during remote motion and the subsequent settling interval.
+
+### CLICK ladder logic
+
+The [13-rung CLICK export](docs/bench/click-13-rungs.pdf) contains the cyclic receive instruction, the operator-triggered send instruction, heartbeat supervision and a separate STOP request latch.
+
+| Rungs | What the PLC does |
+|---|---|
+| 1 | On the one-second clock edge, FC03 reads 15 holding registers starting at 400002 into DS4–DS18. C120, C121 and C122 indicate receiving, success and error. DS120 holds the exception code. |
+| 2 | C130 requests an FC16 write when C52 is on and C120 and C131 are off. The PLC sends DS20–DS22 to 400011–400013. C131, C132 and C133 indicate sending, success and error. DS130 holds the exception code. |
+| 3–9 | Compare heartbeat DS6 with DS31, save changes and set C68 after the first change. Three seconds without a change sets C59 and clears communication OK (C52). |
+| 10–13 | C110 sets a pending flag, C111. C113 clears the request and then resets itself. Rung 2 uses C130 as its FC16 trigger. |
+
+The PLC compares each received heartbeat with its previous value. A change sets C67, updates DS31 and resets the three-second on-delay timer. C68 records that at least one change has occurred since startup. C52 requires C68 to be set and C59 to be clear. This provides an application-level communication check in addition to the W5500 physical link indication.
+
+The receive and send instructions store exception codes in DS120 and DS130 respectively. Keeping these registers separate from DS4–DS18 resolved an address conflict that had overwritten the temperature reading during initial testing.
+
+### Register map
+
+CLICK uses Modbus 984 addressing. Address `400001` corresponds to protocol offset `0`. The read block starts at offset `1`, and the command write starts at offset `10`.
+
+| Holding register | CLICK readback | Meaning |
+|---|---|---|
+| 400001 | Outside the poll block | FC06 scratch register, tested with 123 |
+| 400002 | DS4 | Temperature in hundredths of a degree Celsius |
+| 400003 | DS5 | RMS vibration in thousandths of g |
+| 400004 | DS6 | Heartbeat counter, incremented once per second |
+| 400005 | DS7 | Signed encoder position |
+| 400006 | DS8 | Signed window RPM × 100 |
+| 400007–400008 | DS9–DS10 | Commanded position and signed position error |
+| 400009 | DS11 | System status |
+| 400010 | DS12 | Signed average RPM of the last move × 100 |
+| 400011–400013 | DS13–DS15 | Last accepted command, target and sequence |
+| 400014 | DS16 | Acknowledged sequence |
+| 400015 | DS17 | Remote motion status |
+| 400016 | DS18 | Encoder, RPM, move, readiness and fault flags |
+
+For example, `DS4 = 2288` means 22.88 °C and `DS12 = -2875` means −28.75 RPM. Unavailable signed measurements use `0x8000`, which CLICK displays as −32768. Invalid vibration uses `0xFFFF`.
+
+### Command sequencing and acknowledgment
+
+[Return move diagram (PNG)](images/return.png)
+
+The PLC stages the complete command in DS20–DS22. A momentary C130 request initiates one FC16 transaction when the communication and transfer conditions are satisfied.
+
+| Source | Destination | Encoding |
+|---|---|---|
+| DS20 | 400011 | 0 = idle, 1 = MOVE, 2 = STOP |
+| DS21 | 400012 | Target position, 0–1,000 counts |
+| DS22 | 400013 | Next sequence number, calculated as the previous ACK plus one modulo 65,536 |
+
+The STM32 validates the command, target and sequence before accepting a request. An exact repeat of the last accepted three-word payload returns a successful response without starting another move. Reusing the same sequence with a different payload, or skipping a sequence, returns exception 3. A MOVE received while the controller is busy or lacks remote authorization returns exception 6 without advancing the ACK.
+
+The following exchange corresponds to the recorded PLC return move.
+
+```mermaid
+sequenceDiagram
+    participant P as CLICK PLC
+    participant S as STM32 via W5500
+    participant H as USB HMI
+    P->>S: FC16 MOVE, target 0, sequence 2
+    S-->>P: FC16 write response
+    S-->>H: MOVE START at 512
+    S->>S: Cut PWM at 34 and settle at -9
+    S-->>H: MOVE END, error +9, PWM 0
+    S-->>H: MODBUS MOVE RESULT, ACK 2, status 2
+    P->>S: Next FC03 poll
+    S-->>P: Position, ACK and motion status
+```
+
+The PLC exposes three distinct stages of the transaction. C132 indicates a successful Modbus write, DS16 identifies the accepted sequence and DS17 reports the motion result. The 357 ms return move completed within one nominal PLC polling interval. The event log preserves the intermediate motion events even when consecutive polls omit the busy state.
+
+| DS17 | 0 | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|---|
+| State | Idle | Busy | Reached | Stopped | Fault | Outside tolerance | Rejected |
+
+### Diagnostic flags
+
+Register 400016 (DS18) combines the following flags. For example, the recorded value 95 (`0x005F`) has bits 0–4 and 6 set.
+
+| Bit | Meaning | Bit | Meaning |
+|---|---|---|---|
+| 0 | Encoder available | 4 | Motion armed |
+| 1 | Window RPM valid | 5 | No-motion condition or motion fault |
+| 2 | Last move RPM valid | 6 | Constant set bit in this firmware revision |
+| 3 | Motion result initialized | 7 | Modbus motion request in progress |
+
+## Desktop HMI
+
+The macOS application uses Python, PySide6 and pyserial. It reads controller state, position and RPM frames over USART2 at 115200 baud. The W5500 link indication comes from STM32 telemetry. The PLC independently evaluates communication health through its heartbeat timer.
+
+### Application startup
+
+From the directory containing `Actuator_HMI.py`, install the dependencies and launch the default read-only session.
+
+```bash
+python3 -m pip install PySide6 pyserial
+python3 Actuator_HMI.py
+```
+
+The tested serial device was `/dev/cu.usbmodem103`. Close any terminal session using the port before connecting. Command controls require an explicit launch option.
+
+```bash
+python3 Actuator_HMI.py --control
+```
+
+### Operator controls and diagnostics
+
+- **Overview** displays the command source, firmware state, target and actual position, signed error, drive time, vibration, temperature and both speed estimates. The trend chart retains 120 seconds of position history.
+- **Local positioning** requires fresh telemetry, a confirmed LOCAL state, an idle controller and single-move authorization. Selecting **Enable one move** locks the target field. The HMI checks the requested displacement against the 1,000-count limit.
+- **Command confirmation** uses a six-second timeout. An unconfirmed request produces a diagnostic entry without automatic retransmission. The recorded session includes a LOCK timeout followed by a separately confirmed request.
+- **Connection monitoring** uses a four-second telemetry freshness threshold. On USB removal, the HMI cleared the live readings, displayed UNKNOWN for control authority and disabled command entry.
+
+### Data acquisition and export
+
+| Record | Contents | Recorded example |
+|---|---|---|
+| [TXT event log](docs/bench/events.txt) | Timestamped command transmission, mode transitions, drive events, position results, Modbus acknowledgment and serial connection changes | Local and remote moves, followed by USB removal and reconnection |
+| [CSV telemetry](docs/bench/telemetry.csv) | Timestamp, mode, target, position, error, drive time, temperature, vibration, status, window RPM, window duration, last move RPM and Ethernet link | Six stationary samples in LOCKED mode, 13 columns |
+
+The CSV sample spans 11.752 seconds, with a mean interval of 2.350 seconds. Temperature remained at 22.62 °C, RMS vibration ranged from 0.036 to 0.037 g and window speed remained at zero. The event log supplies the cutoff and settling measurements for individual moves.
+
+## Bench test results
+
+### Positioning trials
+
+The following measurements group the trials by command source and test sequence. All positions and signed errors are expressed in encoder counts.
+
+| Test | Target | Final position | Error |
+|---|---:|---:|---:|
+| Initial positioning | 0 | −2 | +2 |
+| Initial positioning | 100 | 108 | −8 |
+| Initial positioning | 200 | 210 | −10 |
+| PLC forward move | 500 | 504 | −4 |
+| PLC return | 0 | −9 | +9 |
+| Integrated test, HMI forward move | 500 | 512 | −12 |
+| Integrated test, PLC return | 0 | −9 | +9 |
+
+A separate six-move sequence alternated between 0 and 200 counts. The settled readings were −14, 213, −14, 213, −14 and 213. The maximum absolute error in that sequence was **14 counts**.
+
+### Command and communication tests
+
+| Test | Recorded result |
+|---|---|
+| PLC STOP with the motor stationary | DS16 acknowledged sequence 1 and DS17 reported 3 (stopped) |
+| HMI STOP with the motor stationary | The serial event log recorded operator-issued `TX STOP` messages |
+| PLC return after transfer of control | STM32 reported `ACK=2 Status=2 Position=-9 PWM=0` |
+| USB removal with motor power disconnected | The HMI logged a device error and loss of fresh telemetry at 14:53:59 |
+| USB reconnection | At 14:55:02 the serial port reopened, the controller reported LOCKED and live telemetry resumed |
